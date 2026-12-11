@@ -788,8 +788,8 @@ _JS_HREF_RE = re.compile(r'(href|src)\s*=\s*"\s*javascript:[^"]*"', re.IGNORECAS
 # discussions in other sites, and the standalone s9e MediaEmbed extension
 # (`s9e/flarum-ext-mediaembed`) never got past Flarum 1.x. fof/formatting
 # (2.x) does ship s9e's MediaEmbed plugin as one of its switchable plugins,
-# so YouTube/Vimeo become real MediaEmbed tags and play where it's on
-# (see _EMBED_PROVIDER_TAGS below and README.md). Everything else,
+# so YouTube, Vimeo and the providers in _MEDIA_EMBED_SITES become real
+# MediaEmbed tags and play where it's on (see below and README.md). Everything else,
 # and every provider without it, becomes a real, clickable link to what was
 # embedded -- which is what the author pasted in the first place.
 #
@@ -815,11 +815,92 @@ _TWITCH_EMBED_RE = re.compile(r"^https?://player\.twitch\.tv/\?video=v?(\d+)", r
 
 
 # s9e MediaEmbed tag names for the providers this script can identify with
-# certainty from an IPS embed URL (the id is right there in the path). Only
-# these two: guessing a tag name or id format for a provider we can't parse
-# exactly would produce a *broken player* on a forum that has MediaEmbed
-# enabled, which is worse than the plain link it would otherwise get.
+# certainty from an IPS embed URL (the id is right there in the path). Every
+# provider here or in _MEDIA_EMBED_SITES is identified exactly as s9e does it:
+# a guessed tag name or id would produce a *broken player* on a forum that has
+# MediaEmbed enabled, which is worse than the plain link it would otherwise get.
 _EMBED_PROVIDER_TAGS = {"youtube": "YOUTUBE", "vimeo": "VIMEO"}
+
+# Other providers s9e's MediaEmbed (the MediaPack fof/formatting enables) recognises, as
+# site -> (hosts, extract regexps). Copied verbatim from s9e/TextFormatter 2.19.3's site
+# definitions (the version Flarum 2.0.1 resolves), with PHP's (?'name' groups as (?P<name>, and
+# re.A so \w means what it means to PCRE. Each runs on the URL alone: s9e also fetches the page
+# for a few link forms (share and short links, a SoundCloud track's numeric id), but the tag it
+# makes without that renders the same player. media_embed_tag() applies them as s9e's own
+# MediaEmbed\Parser does, so the tag is the one Flarum would store for that bare URL.
+_MEDIA_EMBED_SITES: dict[str, tuple[tuple[str, ...], tuple[re.Pattern, ...]]] = {
+    "soundcloud": (('soundcloud.com',), (
+        re.compile(r"https?://(?:api\.)?soundcloud\.com/(?!pages/)(?P<id>[-/\w]+/[-/\w]+|^[^/]+/[^/]+$)", re.A | re.I),
+        re.compile(r"api\.soundcloud\.com/playlists/(?P<playlist_id>\d+)", re.A),
+        re.compile(r"api\.soundcloud\.com/tracks/(?P<track_id>\d+)(?:\?secret_token=(?P<secret_token>[-\w]+))?", re.A),
+        re.compile(r"soundcloud\.com/(?!playlists/|tracks/)[-\w]+/(?:sets/)?[-\w]+/(?=s-)(?P<secret_token>[-\w]+)", re.A),
+    )),
+    "instagram": (('instagram.com',), (
+        re.compile(r"instagram\.com/(?!share/)(?:[.\w]+/)?(?:p|reel|tv)/(?P<id>[-\w]+)", re.A),
+    )),
+    "facebook": (('facebook.com', 'fb.watch'), (
+        re.compile(r"facebook\.com/.*?(?:fbid=|/permalink/|\?v=)(?P<id>\d+)", re.A),
+        re.compile(r"facebook\.com/(?P<user>[.\w]+)/(?P<type>[pv])(?:ost|ideo)s?/(?:[-%.\w]+/)?(?P<id>\d+)\b", re.A),
+        re.compile(r"facebook\.com/video/(?=post|video)(?P<type>[pv])", re.A),
+        re.compile(r"facebook\.com/events/(?P<id>\d+)\b(?!/permalink)", re.A),
+        re.compile(r"facebook\.com/watch/\?(?P<type>[pv])=", re.A),
+        re.compile(r"facebook.com/groups/[^/]*/(?P<type>p)osts/(?P<id>\d+)", re.A),
+        re.compile(r"facebook\.com/(?P<user>[.\w]+)/posts/pfbid(?P<pfbid>\w+)", re.A),
+        re.compile(r"facebook\.com/permalink\.php\?story_fbid=(?:(?P<id>\d+)|pfbid(?P<pfbid>\w+))&id=(?P<page_id>\d+)", re.A),
+        re.compile(r"facebook\.com/(?P<type>r)eel/(?P<id>\d+)", re.A),
+    )),
+    "spotify": (('link.tospotify.com', 'open.spotify.com', 'play.spotify.com', 'spotify.link'), (
+        re.compile(r"(?:open|play)\.spotify\.com/(?:intl-\w+/|user/[-.\w]+/)*(?P<id>(?:album|artist|episode|playlist|show|track)(?:[:/][-.\w]+)+)", re.A),
+    )),
+    "mixcloud": (('mixcloud.com',), (
+        re.compile(r"mixcloud\.com/(?!categories|tag)(?P<id>[-\w]+/[^/&]+)/", re.A),
+    )),
+    "twitter": (('twitter.com', 'x.com'), (
+        re.compile(r"(?:twitter|x)\.com/(?:#!/|i/)?\w+/(?:status(?:es)?|tweet)/(?P<id>\d+)", re.A),
+    )),
+    "reddit": (('reddit.com',), (
+        re.compile(r"(?P<id>\w+/comments/\w+(?:/\w+/\w+)?)", re.A),
+    )),
+    "flickr": (('flic.kr', 'flickr.com'), (
+        re.compile(r"flickr\.com/photos/[^/]+/(?P<id>\d+)", re.A),
+        re.compile(r"flic\.kr/(?!p/)[^/]+/(?P<id>\d+)", re.A),
+    )),
+    "twitch": (('twitch.tv',), (
+        re.compile(r"twitch\.tv/(?:videos|\w+/v)/(?P<video_id>\d+)?", re.A),
+        re.compile(r"www\.twitch\.tv/(?!videos/)(?P<channel>\w+)(?:/clip/(?P<clip_id>[-\w]+))?", re.A),
+        re.compile(r"t=(?P<t>(?:(?:\d+h)?\d+m)?\d+s)", re.A),
+        re.compile(r"clips\.twitch\.tv/(?:(?P<channel>\w+)/)?(?P<clip_id>[-\w]+)", re.A),
+    )),
+    "kickstarter": (('kickstarter.com',), (
+        re.compile(r"kickstarter\.com/projects/(?P<id>[^/]+/[^/?]+)(?:/widget/(?:(?P<card>card)|(?P<video>video)))?", re.A),
+    )),
+    "imgur": (('imgur.com',), (
+        re.compile(r"imgur\.com/(?P<id>(?:a|gallery)/\w+)", re.A),
+        re.compile(r"i\.imgur\.com/(?P<id>\w{5,7})[lms]?\.", re.A),
+        re.compile(r"imgur\.com/(?!upload\b)(?P<id>\w+)(?![\w./])", re.A),
+    )),
+}
+_MEDIA_EMBED_HOSTS = {host: site for site, (hosts, _) in _MEDIA_EMBED_SITES.items() for host in hosts}
+
+
+def media_embed_tag(url: str) -> Optional[tuple[str, dict[str, str]]]:
+    """`(TAG, attributes)` of the s9e MediaEmbed tag for one of _MEDIA_EMBED_SITES' URLs, or None.
+    Mirrors s9e's MediaEmbed parser: the site is found from the host or its parent domains,
+    every one of its regexps runs against the URL with later captures overwriting earlier ones,
+    and a URL that yields no attribute makes no tag."""
+    m = re.match(r"https?://([^/]+)", url.lower())
+    host = m.group(1) if m else ""
+    while host and host not in _MEDIA_EMBED_HOSTS:
+        host = re.sub(r"^[^.]*.", "", host, count=1)
+    if not host:
+        return None
+    site = _MEDIA_EMBED_HOSTS[host]
+    attributes: dict[str, str] = {}
+    for regexp in _MEDIA_EMBED_SITES[site][1]:
+        found = regexp.search(url)
+        if found:
+            attributes.update({k: v for k, v in found.groupdict().items() if v})
+    return (site.upper(), attributes) if attributes else None
 
 
 def canonical_embed_url(url: str) -> str:
@@ -891,12 +972,16 @@ def rewrite_media_embeds(html: str) -> str:
         title = _IFRAME_TITLE_RE.search(tag)
         label = (html_unescape(title.group(1)).strip() if title else "") or url
         provider = embed_provider(url)
-        # These two attributes are read back by _render_inline() to wrap the
-        # link in a real s9e MediaEmbed tag. Deliberately not `data-*`, since
-        # _clean_ips_dom() strips every data attribute; they carry no meaning
-        # to any parser and are gone by the time content is stored.
-        marker = (f' embed-provider="{provider[0]}" embed-id="{html_escape(provider[1], quote=True)}"'
-                  if provider else "")
+        # Read back by _render_inline() to wrap the link in a real s9e MediaEmbed tag.
+        # Deliberately not `data-*`, since _clean_ips_dom() strips every data attribute; they
+        # carry no meaning to any parser and are gone by the time content is stored. For the
+        # other providers only the site is marked: the tag's attributes are worked out again
+        # from the link itself (media_embed_tag()), never taken from markup.
+        if provider:
+            marker = f' embed-provider="{provider[0]}" embed-id="{html_escape(provider[1], quote=True)}"'
+        else:
+            media = media_embed_tag(url)
+            marker = f' embed-provider="{media[0].lower()}"' if media else ""
         return (f'<a href="{html_escape(url, quote=True)}"{marker}>'
                 f"{html_escape(label, quote=False)}</a>")
 
@@ -2071,6 +2156,10 @@ def _render_inline(node: Any, editable: bool = False) -> str:
         tag_name = _EMBED_PROVIDER_TAGS.get(provider)
         if tag_name and media_id:
             return f'<{tag_name} id="{html_escape(media_id, quote=True)}">{link}</{tag_name}>'
+        media = media_embed_tag(href) if provider in _MEDIA_EMBED_SITES else None
+        if media and media[0] == provider.upper():
+            attrs = "".join(f' {k}="{html_escape(v, quote=True)}"' for k, v in sorted(media[1].items()))
+            return f"<{media[0]}{attrs}>{link}</{media[0]}>"
         return link
     if name == "img":
         src = (node.get("src") or "").strip()
@@ -6117,7 +6206,7 @@ def configure_formatting_plugins(dst: MySQLConn) -> None:
     require_followup(
         "php flarum cache:clear",
         "fof/formatting's MediaEmbed and PipeTables plugins were switched on so migrated "
-        "YouTube/Vimeo embeds render as players and migrated tables render as real tables. "
+        "video and media embeds render as players and migrated tables render as real tables. "
         "Flarum caches its configured text formatter forever, so the settings have no effect "
         "until the cache is cleared.",
     )

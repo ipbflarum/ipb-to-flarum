@@ -25,7 +25,7 @@ You need:
   - `fof/upload` for attachments. Without it, attachments are left out, with a note in each
     post where one was.
   - `fof/formatting` (recommended): the script switches on its MediaEmbed and PipeTables
-    plugins, so YouTube and Vimeo embeds play and tables stay tables. Without it they become
+    plugins, so embedded videos and media play and tables stay tables. Without it they become
     links and code blocks.
   - one extension for each optional import you want (see [What gets migrated](#what-gets-migrated)).
 - **Flarum's MySQL server running on UTC.** The run stops otherwise, because dates in a
@@ -178,8 +178,10 @@ post is edited and saved:
 `fof/upload`'s download widget.
 
 **Embedded media.** IP.Board stores embeds as an `<iframe>`, which is removed for safety, but
-the address inside it is kept. YouTube and Vimeo become embedded players where `fof/formatting`
-is installed, and links otherwise. Every other provider becomes a link.
+the address inside it is kept. Embeds from YouTube, Vimeo, SoundCloud, Spotify, Mixcloud,
+Instagram, Facebook, Twitter/X, Reddit, Flickr, Twitch, Kickstarter and Imgur become embedded
+players where `fof/formatting` is installed, and links otherwise. Any other embed becomes a
+link. Editing a migrated post in Flarum turns its players into links.
 
 **Hidden content.** By default, topics and posts a moderator hid aren't imported. Because a
 Flarum discussion must have a first post, a topic whose *first* post is hidden is then left out
