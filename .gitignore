@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+
+# Local test-run scratch (state files, copied attachments, logs).
+/test/*.sqlite3*
+/test/flarum_public/
+/test/flarum_public_thumb/
+/test/*.log
+/test/*.pid
+
+# test/s9e_check/'s Composer install.
+/test/s9e_check/vendor/
+/test/s9e_check/composer.lock
+
+# Old one-off helper, superseded by `check.php batch`.
+/test/s9e_check/_batch_tables.php

@@ -1,0 +1,9 @@
+{
+    "_comment": "Pinned to the exact s9e/text-formatter version a real Flarum 2.0.1 install resolves (flarum/core requires ^2.13; 2.19.3 as of 2026-10-17, confirmed in a real composer install). Bump this only alongside a real Flarum upgrade.",
+    "require": {
+        "s9e/text-formatter": "2.19.3"
+    },
+    "config": {
+        "vendor-dir": "vendor"
+    }
+}
