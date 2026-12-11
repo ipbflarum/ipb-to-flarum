@@ -165,13 +165,14 @@ text is kept without them.
 <a id="editing-migrated-posts"></a>**Editing migrated posts.** The default
 `--content-mode rich` displays correctly, but a migrated post opened in Flarum's editor may lose
 formatting when it's saved. `--content-mode rich-editable` also records the Markdown each piece
-of formatting would be typed as, so it survives an edit, except for headings. Even then, three
-things change when a post is edited and saved:
+of formatting would be typed as, so it survives an edit. Even then, four things change when a
+post is edited and saved:
 
 - a font size above 36px becomes 36px (Flarum's limit);
 - sub- or superscript wrapped around other formatting loses the sub- or superscript;
 - a table that Markdown can't write (one with no header row, or a line break in a cell)
-  becomes text.
+  becomes text;
+- a heading with a line break in it becomes an ordinary paragraph.
 
 **Attachments that aren't images** become a link with the file's name and size, not
 `fof/upload`'s download widget.

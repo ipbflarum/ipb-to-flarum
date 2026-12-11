@@ -2472,7 +2472,19 @@ def _render_block(node: Tag, editable: bool = False) -> str:
     if name in ("h1", "h2", "h3", "h4", "h5", "h6"):
         inner = _render_inline_children(node, editable).strip()
         tag = name.upper()
-        return f"<{tag}>{inner}</{tag}>" if inner else ""
+        if not inner:
+            return ""
+        if editable and "\n" not in inner:
+            # Real shape, from the parser: `## Title` -> `<H2><s>## </s>Title</H2>`. Text after
+            # the marker that would start a list or quote elsewhere (`- `, `1. `, `> `, `#`)
+            # stays literal there. A trailing `#` doesn't: Markdown strips the run of #s that
+            # ends a heading, even with no space before it (`## C#` parses as "C"), so the last
+            # one is escaped. A heading holding a line break has no Markdown form; it keeps
+            # the marker-less tag below, which renders the same.
+            if inner.endswith("#"):
+                inner = inner[:-1] + _md_esc("#")
+            return f"<{tag}><s>{'#' * int(name[1])} </s>{inner}</{tag}>"
+        return f"<{tag}>{inner}</{tag}>"
     if name == "hr":
         return "<HR/>"
     if name == "table":
@@ -2580,8 +2592,8 @@ def html_to_flarum_content(html: Optional[str], mode: str = "rich") -> str:
     `_INLINE_TAG_DELIM`/`_code_span_delimiter`) and around a multi-line
     CODE block, always modeled as fenced (see `_fence_delimiter`) -- lets a
     migrated post still be re-edited through Flarum's Markdown-
-    reconstruction flow. Optional and off by default: headings/lists/
-    quotes still aren't covered by this pass.
+    reconstruction flow; lists, quotes, headings and the other block tags
+    get theirs in _render_block() and its helpers. Optional and off by default.
     """
     html = (html or "").strip()
     if mode == "plain":
@@ -9459,8 +9471,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     conv.add_argument("--content-mode", choices=["rich", "rich-editable", "plain"], default="rich",
                       help="'rich' converts formatting to Flarum's stored format. 'rich-editable' also "
                            "records the Markdown each piece of formatting would be typed as, so a post "
-                           "keeps it when edited in Flarum (headings excepted). 'plain' stores the "
-                           "text alone")
+                           "keeps it when edited in Flarum. 'plain' stores the text alone")
     conv.add_argument("--https-images", action="store_true",
                       help="Store images' http:// addresses as https://. Browsers on an https forum "
                            "load them over https anyway, so this mostly tidies the stored posts. "
