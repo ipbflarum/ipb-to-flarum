@@ -35,13 +35,17 @@
  *     `youtube`, its template moved to youtube-nocookie.com) and PipeTables,
  *     verbatim from that extension's extend.php -- the configuration the real
  *     forum runs (fmt_probe.php).
+ *   - With $fofUpload: fof/upload 2.0.1's `file` template, the download widget for a non-image
+ *     attachment: its BBCode (src/Templates/FileTemplate.php) and template
+ *     (resources/templates/file.blade.php, which has no Blade syntax), registered with
+ *     BBCodes->addCustom() as its AddPostDownloadTags extender does.
  */
 require __DIR__ . '/vendor/autoload.php';
 
 use s9e\TextFormatter\Configurator;
 use s9e\TextFormatter\Configurator\Bundles\MediaPack;
 
-function flarum_formatter(bool $fofFormatting = false): array
+function flarum_formatter(bool $fofFormatting = false, bool $fofUpload = false): array
 {
     $config = new Configurator;
     $config->rootRules->enableAutoLineBreaks();
@@ -92,6 +96,23 @@ function flarum_formatter(bool $fofFormatting = false): array
         $youtube = $config->tags['YOUTUBE'];
         $youtube->template = str_replace('www.youtube.com', 'www.youtube-nocookie.com', $youtube->template);
         $config->PipeTables;
+    }
+
+    if ($fofUpload) {
+        $config->BBCodes->addCustom(
+            '[upl-file uuid={IDENTIFIER} size={SIMPLETEXT2}]{TEXT1}[/upl-file]',
+            <<<'XSL'
+<div class="ButtonGroup" data-fof-upload-download-uuid="{@uuid}">
+    <div class="Button hasIcon Button--icon Button--primary"><i class="fas fa-download"></i></div>
+    <div class="Button">
+        <span class="fof-upload-download-label">{TEXT1}</span>
+    </div>
+    <div class="Button">
+        <xsl:value-of select="@size"/>
+    </div>
+</div>
+XSL
+        );
     }
 
     return $config->finalize();

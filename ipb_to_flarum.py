@@ -34,6 +34,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_EVEN, Decimal
 
 UTC = timezone.utc
 from html import escape as html_escape
@@ -83,6 +84,16 @@ def die(msg: str) -> "None":
 def limit(s: str, n: int) -> str:
     s = s or ""
     return s if len(s) <= n else s[:n]
+
+
+def fof_upload_human_size(n: int) -> str:
+    """fof/upload's File::human_filesize(), which its download widget shows: the unit comes from
+    the number of digits (1,536,000 bytes is "MB"), the value is divided by a power of 1024 and
+    printed with no decimals, a half rounding to even as PHP's sprintf does ("2.5kB" -> "2kB")."""
+    units = ["B", "kB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"]
+    factor = max(0, min((len(str(n)) - 1) // 3, len(units) - 1))
+    value = (Decimal(n) / (Decimal(1024) ** factor)).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
+    return f"{value}{units[factor]}"
 
 
 def human_size(n: int) -> str:
@@ -2791,21 +2802,79 @@ def substitute_attachment_tokens(content: str, previews: dict[int, Callable[[Opt
     mode), which — same as any other tag appearing anywhere in the body —
     can turn an otherwise plain (`<t>`-rooted) post into a rich one."""
 
+    root_match = _ROOT_TAG_RE.match(content)
+    body = root_match.group(2) if root_match else content
+
     def repl(m: re.Match) -> str:
         attach_id = int(m.group(1))
         markup = previews.get(attach_id)
-        return markup(int(m.group(2)) if m.group(2) else None) if markup else "[attachment unavailable]"
+        if not markup:
+            return "[attachment unavailable]"
+        block_ok = _open_tags(body[:m.start()])[-1:] in ([], ["p"], ["LI"], ["QUOTE"], ["SPOILER"])
+        return markup(int(m.group(2)) if m.group(2) else None, block_ok=block_ok)
 
-    root_match = _ROOT_TAG_RE.match(content)
-    body = root_match.group(2) if root_match else content
     body = _ATTACHMENT_TOKEN_RE.sub(repl, body)
     leftover = [aid for aid in previews if aid not in used_ids]
     if leftover:
         # "\n\n" between sibling <p>s, same as _render_block_children -- see
         # its comment for why (real Litedown's own block-separator
         # convention, load-bearing for Markdown reconstruction on edit).
-        body += "\n\n" + "\n\n".join(f"<p>{previews[aid](None)}</p>" for aid in leftover)
-    return _wrap_content(body)
+        body += "\n\n" + "\n\n".join(f"<p>{previews[aid](None, block_ok=True)}</p>" for aid in leftover)
+    return _wrap_content(_lift_file_widgets(body))
+
+
+def _open_tags(xml: str) -> list[str]:
+    """The elements still open at the end of an XML fragment, outermost first, leaving out the
+    `s`/`e`/`i` markup markers."""
+    stack: list[str] = []
+    for tag in re.findall(r"<(/?)([A-Za-z][\w-]*)[^>]*?(/?)>", xml):
+        closing, name, empty = tag
+        if empty or name in ("s", "e", "i"):
+            continue
+        if closing:
+            if name in stack:
+                del stack[len(stack) - 1 - stack[::-1].index(name):]
+        else:
+            stack.append(name)
+    return stack
+
+
+_UPL_FILE_RE = re.compile(r"<UPL-FILE\b[^>]*>.*?</UPL-FILE>", re.S)
+
+
+def _lift_file_widgets(body: str) -> str:
+    """Close the paragraph around each fof/upload download widget (UPL-FILE), as the real parser
+    does: the widget is a <div>, which can't sit inside a <p>. Real shapes, from the parser:
+    `Before [upl-file]…[/upl-file] after` -> `<p>Before</p> <UPL-FILE>…</UPL-FILE> <p>after</p>`,
+    and a widget on its own line drops the line break beside it, the newline moving outside:
+    `<p>Line</p>\n<UPL-FILE>…</UPL-FILE>\n<p>more</p>`. A paragraph left empty goes."""
+    def split(m: re.Match) -> str:
+        inner = m.group(1)
+        if "<UPL-FILE" not in inner:
+            return m.group(0)
+        texts, widgets = _UPL_FILE_RE.split(inner), _UPL_FILE_RE.findall(inner)
+        out: list[str] = []
+        for i, text in enumerate(texts):
+            gap_after = ""
+            if i > 0:   # just after widget i-1: its whitespace and line break go outside
+                lead = re.match(r"\s*(<br/>)?\s*", text)
+                gap_after = "\n" if lead.group(1) else lead.group(0)
+                text = text[lead.end():]
+            gap_before = ""
+            if i < len(widgets):   # just before widget i: the same, from the other side
+                tail = re.search(r"\s*(<br/>)?\s*$", text)
+                gap_before = "\n" if tail.group(1) else tail.group(0)
+                text = text[:tail.start()]
+            out.append(gap_after)
+            if text.strip():
+                out.append(f"<p>{text}</p>")
+                out.append(gap_before)
+            elif i < len(widgets) and i > 0:
+                out[-1] = out[-1] or gap_before   # two widgets with nothing between: one gap
+            if i < len(widgets):
+                out.append(widgets[i])
+        return "".join(out)
+    return re.sub(r"<p>(.*?)</p>", split, body, flags=re.S)
 
 
 def substitute_quote_tokens(content: str, post_map: dict[int, int],
@@ -3199,11 +3268,14 @@ def attach_file_to_post(dst: MySQLConn, file_id: int, post_id: int) -> None:
         dst.insert_ignore("fof_upload_file_posts", {"file_id": file_id, "post_id": post_id})
 
 
-def attachment_markup(file_row: dict, mode: str = "rich", width: Optional[int] = None) -> str:
-    """No FoF Upload Blade templates are available outside a live Flarum app,
-    so there's no native upload-preview widget to render. Non-image
-    attachments render as a plain URL link — safe on any Flarum version
-    regardless of which preview extensions are installed. Image attachments
+def attachment_markup(file_row: dict, mode: str = "rich", width: Optional[int] = None,
+                      block_ok: bool = False) -> str:
+    """A non-image attachment becomes fof/upload's download widget, the `[upl-file]` BBCode its
+    `file` template registers: `<UPL-FILE size="…" uuid="…">name</UPL-FILE>`, which Flarum
+    renders from the file's uuid. The widget is a block (a <div>), and the real parser closes the
+    paragraph around it, so it's only used where a block may stand (`block_ok`, decided by
+    substitute_attachment_tokens(), which also splits the paragraph); anywhere else, such as
+    inside bold text or a link, the file stays a plain link to it. Image attachments
     render as a real `<IMG>` embed instead of a link: that tag is core/
     bundled (stock Litedown, verified against the real Flarum source), needs no extension, and Flarum's own post-body CSS already
     scales any embedded image to fit (the same rule that already applies to
@@ -3232,6 +3304,16 @@ def attachment_markup(file_row: dict, mode: str = "rich", width: Optional[int] =
         if editable:
             return f'<URL url="{url}"><s>[url={_esc(raw_url)}]</s>{image}<e>[/url]</e></URL>'
         return f'<URL url="{url}">{image}</URL>'
+    if block_ok and file_row.get("uuid"):
+        # fof/upload's own label rule (AbstractTextFormatterTemplate::label()): whitespace
+        # collapsed and square brackets removed, so the name can't close or open a BBCode.
+        label = _esc(re.sub(r"\s+", " ", str(file_row["base_name"])).replace("[", "").replace("]", "").strip())
+        size_label = fof_upload_human_size(int(file_row.get("size") or 0))
+        attrs = f'size="{html_escape(size_label, quote=True)}" uuid="{html_escape(str(file_row["uuid"]), quote=True)}"'
+        if editable:
+            opener = _esc(f"[upl-file uuid={file_row['uuid']} size={size_label}]")
+            return f"<UPL-FILE {attrs}><s>{opener}</s>{label}<e>[/upl-file]</e></UPL-FILE>"
+        return f"<UPL-FILE {attrs}>{label}</UPL-FILE>"
     if editable:
         # The same Markdown-source markers the renderer gives a link: without them an edit
         # unparses the tag to nothing, so the file's link was lost the first time anyone edited

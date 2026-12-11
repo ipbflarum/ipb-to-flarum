@@ -174,8 +174,11 @@ post is edited and saved:
   becomes text;
 - a heading with a line break in it becomes an ordinary paragraph.
 
-**Attachments that aren't images** become a link with the file's name and size, not
-`fof/upload`'s download widget.
+**Attachments that aren't images** become `fof/upload`'s download widget, showing the file's
+name and size. Downloads go through `fof/upload`, which checks its download permission; the script
+gives that to the groups that could download attachments on IP.Board, forum by forum. An
+attachment inside bold text or a link stays a plain link to the file, because the widget can't
+sit inside them.
 
 **Embedded media.** IP.Board stores embeds as an `<iframe>`, which is removed for safety, but
 the address inside it is kept. Embeds from YouTube, Vimeo, SoundCloud, Spotify, Mixcloud,
