@@ -98,7 +98,7 @@ An import whose extension isn't installed is skipped, with a warning.
 | `--with-polls` | Polls | `fof/polls` |
 | `--with-topic-tags` | Topics' free-form tags, as secondary tags | |
 | `--with-view-counts` | Topics' view counts | `michaelbelgium/flarum-discussion-views` |
-| `--with-custom-emoji` | The site's emoticon images, as custom emoji | `pianotell/flarum-ext-flamoji` 2.5.0+ |
+| `--with-custom-emoji` | The site's emoticon images, as custom emoji | `pianotell/flarum-ext-flamoji` 2.6.1+ (enable it as `pianotell-flamoji`) |
 | `--with-nicknames` | Display names exactly as they were (see below) | `flarum/nicknames`, enabled (it ships with Flarum) |
 | `--with-signatures` | Signatures (see below) | `fof/signature` |
 | `--with-profile-fields` | Custom profile fields and members' answers | `fof/masquerade` (3.0+ for staff-only fields) |

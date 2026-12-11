@@ -6872,7 +6872,7 @@ def migrate_custom_emoji(src: MySQLConn, dst: MySQLConn, state: StateStore,
                           prefer_standard: bool = False, keep_custom: Optional[set[str]] = None) -> None:
     """Classic IPS emoticons (`core_emoticons.typed`/`.image`) -> real custom
     emoji through the "flamoji" extension (composer package
-    `pianotell/flarum-ext-flamoji`, v2.5.0+ -- the only Flarum
+    `pianotell/flarum-ext-flamoji`, v2.6.1+ -- the only Flarum
     2.0-compatible package; `custom_emojis` table verified directly against
     its real migration/model: `title`, `text_to_replace`, `path`,
     `category`) -- unlike `guess_emoticon_emoji()`
@@ -6920,7 +6920,8 @@ def migrate_custom_emoji(src: MySQLConn, dst: MySQLConn, state: StateStore,
         return
     if not dst.table_exists("custom_emojis"):
         warn("Skipping custom emoji: target has no `custom_emojis` table "
-             "(composer require pianotell/flarum-ext-flamoji and enable it, or drop --with-custom-emoji).")
+             "(composer require pianotell/flarum-ext-flamoji, then php flarum extension:enable "
+             "pianotell-flamoji; or drop --with-custom-emoji).")
         return
     rows = src.fetchall("SELECT id, typed, image FROM core_emoticons ORDER BY id")
 
@@ -9414,8 +9415,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                      help="Topics' view counts. Needs michaelbelgium/flarum-discussion-views")
     imp.add_argument("--with-custom-emoji", action="store_true",
                      help="The site's emoticon images, as custom emoji. Needs "
-                          "pianotell/flarum-ext-flamoji 2.5.0+. Without it, common emoticons become "
-                          "the matching standard emoji and the rest stay as text")
+                          "pianotell/flarum-ext-flamoji 2.6.1+, enabled as pianotell-flamoji. Without "
+                          "it, common emoticons become the matching standard emoji and the rest stay "
+                          "as text")
     imp.add_argument("--with-nicknames", action="store_true",
                      help="Keep display names exactly as they were, and show them. Flarum usernames "
                           "allow only A-Z, a-z, 0-9, _ and -, so without it 'Jane Smith' shows as "
