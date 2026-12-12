@@ -398,3 +398,68 @@ CREATE TABLE flags (
   CONSTRAINT flags_post_id_foreign FOREIGN KEY (post_id) REFERENCES posts (id) ON DELETE CASCADE,
   CONSTRAINT flags_user_id_foreign FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- fof/best-answer 2.0.1: its discussions/tags/users columns, as its migrations leave them.
+ALTER TABLE discussions
+  ADD COLUMN best_answer_post_id INT UNSIGNED NULL,
+  ADD COLUMN best_answer_user_id INT UNSIGNED NULL,
+  ADD COLUMN best_answer_notified TINYINT(1) NULL,
+  ADD COLUMN best_answer_set_at DATETIME NULL,
+  ADD KEY discussions_best_answer_set_at_index (best_answer_set_at),
+  ADD CONSTRAINT discussions_best_answer_post_id_foreign FOREIGN KEY (best_answer_post_id) REFERENCES posts (id) ON DELETE SET NULL,
+  ADD CONSTRAINT discussions_best_answer_user_id_foreign FOREIGN KEY (best_answer_user_id) REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE tags
+  ADD COLUMN is_qna TINYINT(1) NOT NULL DEFAULT 0,
+  ADD COLUMN qna_reminders TINYINT(1) NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN best_answer_count INT UNSIGNED NULL DEFAULT NULL;
+
+-- datlechin/flarum-birthdays v3.0.0 (after its 2026_10_27 visibility migration).
+ALTER TABLE users
+  ADD COLUMN birthday DATE NULL,
+  ADD COLUMN show_birthday TINYINT(1) NULL DEFAULT 1,
+  ADD COLUMN show_age TINYINT(1) NULL DEFAULT 0;
+
+-- flarum/tags' tag_user, with fof/follow-tags 2.0.3's subscription column and timestamps.
+CREATE TABLE tag_user (
+  user_id INT UNSIGNED NOT NULL,
+  tag_id INT UNSIGNED NOT NULL,
+  marked_as_read_at DATETIME NULL,
+  is_hidden TINYINT(1) NOT NULL DEFAULT 0,
+  subscription ENUM('follow','lurk','ignore','hide') NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, tag_id),
+  KEY tag_user_user_id_subscription_index (user_id, subscription),
+  KEY tag_user_subscription_index (subscription),
+  CONSTRAINT tag_user_user_id_foreign FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT tag_user_tag_id_foreign FOREIGN KEY (tag_id) REFERENCES tags (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ianm/follow-users 2.0.2.
+CREATE TABLE user_followers (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  followed_user_id INT UNSIGNED NOT NULL,
+  subscription ENUM('follow','lurk') NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY user_followers_user_id_followed_user_id_index (user_id, followed_user_id),
+  CONSTRAINT user_followers_user_id_foreign FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT user_followers_followed_user_id_foreign FOREIGN KEY (followed_user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- fof/moderator-warnings 2.0.1 (private_comment nullable since its 2025_12_18 migration).
+CREATE TABLE warnings (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  user_id INT UNSIGNED NOT NULL,
+  strikes INT NOT NULL,
+  public_comment MEDIUMTEXT NOT NULL,
+  private_comment MEDIUMTEXT NULL,
+  created_at TIMESTAMP NULL,
+  updated_at TIMESTAMP NULL,
+  created_user_id INT UNSIGNED NULL,
+  hidden_at DATETIME NULL,
+  hidden_user_id INT UNSIGNED NULL,
+  post_id INT UNSIGNED NULL,
+  KEY user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

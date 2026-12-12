@@ -4530,6 +4530,8 @@ def add_moderator_grants(src: MySQLConn, state: StateStore, phase: str, group_ma
             # discussion.viewFlags is global too. Only ever added, never removed: Flarum gives it
             # to its own Moderator group by default.
             grants.setdefault(target_group_id, set()).add("discussion.viewFlags")
+            # Warnings likewise: IPS's mod_see_warn / mod_can_warn -> fof/moderator-warnings'.
+            grants.setdefault(target_group_id, set()).update({"user.viewWarnings", "user.manageWarnings"})
             abilities = sorted(set(_MODERATOR_ABILITY_MAP.values()))
             state.diagnostic(phase, "info", "ips_moderator_wildcard_expanded",
                               f"{who} is a sitewide moderator (perms='*'); granted it "
@@ -4562,6 +4564,10 @@ def add_moderator_grants(src: MySQLConn, state: StateStore, phase: str, group_ma
             forum_ids = set(tag_map)
         if perms.get("can_view_reports"):
             grants.setdefault(target_group_id, set()).add("discussion.viewFlags")
+        if perms.get("mod_see_warn"):
+            grants.setdefault(target_group_id, set()).add("user.viewWarnings")
+            if perms.get("mod_can_warn"):
+                grants.setdefault(target_group_id, set()).add("user.manageWarnings")
         for source_ability, target_ability in _MODERATOR_ABILITY_MAP.items():
             content_key = re.sub(r"_(?:topic|post)$", "_content", source_ability)
             if perms.get(content_key):
@@ -6115,6 +6121,273 @@ def migrate_subscriptions(src: MySQLConn, dst: MySQLConn, state: StateStore,
     checkpoint(dst, state)
     state.mark_phase_done(phase)
     log(f"[{phase}] done: {imported} follows, {skipped} skipped")
+
+
+# ───────────────────────────── phase: best answers ─────────────────────────
+
+# forums_forums.forums_bitoptions (\IPS\forums\Forum::$bitOptions): a Q&A forum, and "solved"
+# switched on for moderators; either lets a topic have topic_answered_pid.
+_IPS_FORUM_QNA_BITS = 4 | 16
+
+
+def migrate_best_answers(src: MySQLConn, dst: MySQLConn, state: StateStore, post_map: dict[int, int],
+                         topic_map: dict[int, int], tag_map: dict[int, int]) -> None:
+    """IPS best answers and solved topics (forums_topics.topic_answered_pid, which both use) ->
+    fof/best-answer's discussions.best_answer_post_id. core_solved_index gives the date it was
+    solved; who marked it isn't stored by IPS, so best_answer_user_id stays empty. Forums that
+    allow answers become Q&A tags (tags.is_qna, mirrored in the fof-best-answer.enabled-tags
+    setting the admin page reads). best_answer_notified is set, so nothing is notified now;
+    users.best_answer_count is left NULL, which fof/best-answer fills in when first read."""
+    phase = "best-answers"
+    if not dst.column_exists("discussions", "best_answer_post_id"):
+        if src.count("SELECT COUNT(*) c FROM forums_topics WHERE topic_answered_pid > 0"):
+            warn("Skipping best answers: fof/best-answer's discussions.best_answer_post_id is not present on the target.")
+        return
+    if state.phase_is_done(phase):
+        return
+    solved_at: dict[int, int] = {}
+    if src.table_exists("core_solved_index"):
+        for r in src.fetchall("SELECT comment_id, solved_date FROM core_solved_index WHERE comment_class=%s",
+                              (_IPS_FORUM_POST_CLASS,)):
+            solved_at[intval_default(r["comment_id"], 0)] = intval_default(r["solved_date"], 0)
+    has_set_at = dst.column_exists("discussions", "best_answer_set_at")
+    has_notified = dst.column_exists("discussions", "best_answer_notified")
+    imported = skipped = 0
+    for r in src.fetchall("SELECT tid, topic_answered_pid FROM forums_topics WHERE topic_answered_pid > 0 ORDER BY tid"):
+        discussion_id = topic_map.get(int(r["tid"]))
+        answer_pid = int(r["topic_answered_pid"])
+        post_id = post_map.get(answer_pid)
+        if not discussion_id or not post_id:
+            state.diagnostic(phase, "info", "ips_best_answer_unmapped",
+                              "Best answer whose topic or post wasn't migrated.", "topic", int(r["tid"]))
+            skipped += 1
+            continue
+        row: dict[str, Any] = {"best_answer_post_id": post_id, "best_answer_user_id": None}
+        if has_set_at:
+            row["best_answer_set_at"] = to_datetime(solved_at[answer_pid]) if solved_at.get(answer_pid) else None
+        if has_notified:
+            row["best_answer_notified"] = 1
+        dst.update("discussions", row, "id=%s", (discussion_id,))
+        imported += 1
+        if imported % 500 == 0:
+            checkpoint(dst, state)
+    qna_tags = sorted({tag_map[int(f["id"])] for f in src.fetchall("SELECT id, forums_bitoptions FROM forums_forums")
+                       if intval_default(f["forums_bitoptions"], 0) & _IPS_FORUM_QNA_BITS and int(f["id"]) in tag_map})
+    if qna_tags and dst.column_exists("tags", "is_qna"):
+        dst.execute(f"UPDATE tags SET is_qna=1 WHERE id IN ({sql_in(len(qna_tags))})", tuple(qna_tags))
+        enabled = [str(int(r["id"])) for r in dst.fetchall("SELECT id FROM tags WHERE is_qna=1 ORDER BY id")]
+        dst_set_setting(dst, "fof-best-answer.enabled-tags", json.dumps(enabled))
+    checkpoint(dst, state)
+    state.mark_phase_done(phase)
+    log(f"[{phase}] done: {imported} best answers, {len(qna_tags)} Q&A tag(s), {skipped} skipped")
+
+
+# ───────────────────────────── phase: forum and member follows ─────────────
+
+def migrate_forum_follows(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int],
+                          tag_map: dict[int, int]) -> None:
+    """IPS forum follows (core_follow, forums/forum) -> fof/follow-tags' tag_user.subscription
+    'follow' (told about new discussions in the tag), whatever the member's IPS notification
+    choice, as topic follows are. tag_user rows may already exist, so this upserts."""
+    phase = "forum-follows"
+    if not src.table_exists("core_follow"):
+        return
+    rows = src.fetchall("SELECT follow_member_id, follow_rel_id, follow_added FROM core_follow "
+                        "WHERE follow_app='forums' AND follow_area='forum' ORDER BY follow_id")
+    if not rows:
+        return
+    if not (dst.table_exists("tag_user") and dst.column_exists("tag_user", "subscription")):
+        warn(f"Skipping {len(rows)} forum follow(s): fof/follow-tags' tag_user.subscription is not present on the target.")
+        return
+    if state.phase_is_done(phase):
+        return
+    timestamps = dst.column_exists("tag_user", "created_at")
+    imported = skipped = 0
+    for r in rows:
+        user_id = user_map.get(intval_default(r["follow_member_id"], 0))
+        tag_id = tag_map.get(intval_default(r["follow_rel_id"], 0))
+        if not user_id or not tag_id:
+            skipped += 1
+            continue
+        at = to_datetime(r["follow_added"]) if intval_default(r["follow_added"], 0) > 0 else utc_now()
+        cols, vals = ["user_id", "tag_id", "subscription"], [user_id, tag_id, "follow"]
+        if timestamps:
+            cols += ["created_at", "updated_at"]; vals += [at, at]
+        dst.execute(f"INSERT INTO tag_user ({', '.join(cols)}) VALUES ({sql_in(len(cols))}) "
+                    f"ON DUPLICATE KEY UPDATE subscription='follow'", tuple(vals))
+        imported += 1
+        if imported % 500 == 0:
+            checkpoint(dst, state)
+    checkpoint(dst, state)
+    state.mark_phase_done(phase)
+    log(f"[{phase}] done: {imported} forum follows, {skipped} skipped")
+
+
+def migrate_member_follows(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int]) -> None:
+    """IPS member follows (core_follow, core/member) -> ianm/follow-users' user_followers,
+    subscription 'follow' (told about the member's new discussions)."""
+    phase = "member-follows"
+    if not src.table_exists("core_follow"):
+        return
+    rows = src.fetchall("SELECT follow_member_id, follow_rel_id, follow_added FROM core_follow "
+                        "WHERE follow_app='core' AND follow_area='member' ORDER BY follow_id")
+    if not rows:
+        return
+    if not dst.table_exists("user_followers"):
+        warn(f"Skipping {len(rows)} member follow(s): ianm/follow-users' user_followers table is not present on the target.")
+        return
+    if state.phase_is_done(phase):
+        return
+    has_subscription = dst.column_exists("user_followers", "subscription")
+    imported = skipped = 0
+    for r in rows:
+        follower = user_map.get(intval_default(r["follow_member_id"], 0))
+        followed = user_map.get(intval_default(r["follow_rel_id"], 0))
+        if not follower or not followed or follower == followed:
+            skipped += 1
+            continue
+        if dst.fetchone("SELECT 1 FROM user_followers WHERE user_id=%s AND followed_user_id=%s", (follower, followed)):
+            continue
+        at = to_datetime(r["follow_added"]) if intval_default(r["follow_added"], 0) > 0 else utc_now()
+        row: dict[str, Any] = {"user_id": follower, "followed_user_id": followed, "created_at": at, "updated_at": at}
+        if has_subscription:
+            row["subscription"] = "follow"
+        dst.insert("user_followers", row)
+        imported += 1
+        if imported % 500 == 0:
+            checkpoint(dst, state)
+    checkpoint(dst, state)
+    state.mark_phase_done(phase)
+    log(f"[{phase}] done: {imported} member follows, {skipped} skipped")
+
+
+# ───────────────────────────── phase: warnings ─────────────────────────────
+
+def migrate_warnings(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int],
+                     post_map: dict[int, int], content_mode: str) -> None:
+    """IPS warnings (core_members_warn_logs) -> fof/moderator-warnings. The public comment, which
+    the warned member sees, is the IPS reason's name with the note to the member; the private one
+    is the note to moderators. Both are converted like posts (fof/moderator-warnings stores
+    formatted content). Strikes are the warning's points while IPS still counts them
+    (Warning: no expiry, -1, or an expiry still ahead); fof/moderator-warnings' strikes don't
+    expire, so a warning IPS no longer counts comes across with none. A warning given on a forum
+    post links to it. Who sees and gives warnings follows IPS's mod_see_warn / mod_can_warn
+    (add_moderator_grants())."""
+    phase = "warnings"
+    if not src.table_exists("core_members_warn_logs"):
+        return
+    if not dst.table_exists("warnings"):
+        if src.count("SELECT COUNT(*) c FROM core_members_warn_logs"):
+            warn("Skipping warnings: fof/moderator-warnings' warnings table is not present on the target.")
+        return
+    if state.phase_is_done(phase):
+        return
+    reasons: dict[int, str] = {}
+    if src.table_exists("core_sys_lang_words"):
+        for r in src.fetchall("SELECT word_key, word_default, word_custom FROM core_sys_lang_words "
+                              "WHERE lang_id=1 AND word_app='core' AND word_key LIKE 'core\\\\_warn\\\\_reason\\\\_%%'"):
+            m = re.fullmatch(r"core_warn_reason_(\d+)", r["word_key"])
+            title = strip_tags(r["word_custom"] if r["word_custom"] not in (None, "") else r["word_default"] or "").strip()
+            if m and title:
+                reasons[int(m.group(1))] = title
+    now = int(time.time())
+    nullable = dst.fetchone("SELECT IS_NULLABLE n FROM information_schema.columns WHERE table_schema=DATABASE() "
+                            "AND table_name='warnings' AND column_name='private_comment'")
+    private_empty = None if nullable and nullable["n"] == "YES" else ""
+    imported = skipped = 0
+    for r in src.fetchall("SELECT * FROM core_members_warn_logs ORDER BY wl_id"):
+        warn_id = int(r["wl_id"])
+        if state.get_map("warning", warn_id) is not None:
+            continue
+        user_id = user_map.get(intval_default(r["wl_member"], 0))
+        if not user_id:
+            state.diagnostic(phase, "info", "ips_warning_member_unmapped",
+                              "Warning for a member who wasn't migrated.", "warning", warn_id)
+            skipped += 1
+            continue
+        reason = reasons.get(intval_default(r["wl_reason"], 0))
+        public_html = (f"<p><strong>{html_escape(reason, quote=False)}</strong></p>" if reason else "") + (r["wl_note_member"] or "")
+        public, _ = safe_clean_and_render(public_html, content_mode)
+        private = safe_clean_and_render(r["wl_note_mods"], content_mode)[0] if (r["wl_note_mods"] or "").strip() else None
+        expire = intval_default(r.get("wl_expire_date"), 0)
+        active = expire in (0, -1) or expire > now
+        post_id = None
+        if r.get("wl_content_app") == "forums" and r.get("wl_content_module") == "forums-comment":
+            post_id = post_map.get(intval_default(r.get("wl_content_id2"), 0))
+        at = to_datetime(r["wl_date"]) if intval_default(r["wl_date"], 0) > 0 else utc_now()
+        strikes = max(0, intval_default(r["wl_points"], 0)) if active else 0
+        if strikes > 5:
+            # fof/moderator-warnings accepts 0-5 strikes; more would make the warning uneditable.
+            state.diagnostic(phase, "warning", "ips_warning_points_capped",
+                              f"IPS warning of {strikes} points stored as 5 strikes, fof/moderator-warnings' maximum.",
+                              "warning", warn_id)
+            strikes = 5
+        row = {"user_id": user_id, "strikes": strikes,
+               "public_comment": public, "private_comment": private if private is not None else private_empty,
+               "created_at": at, "updated_at": at,
+               "created_user_id": user_map.get(intval_default(r["wl_moderator"], 0)), "post_id": post_id}
+        target = dst.insert("warnings", row)
+        state.put_map("warning", warn_id, target)
+        imported += 1
+        if imported % 200 == 0:
+            checkpoint(dst, state)
+    checkpoint(dst, state)
+    state.mark_phase_done(phase)
+    log(f"[{phase}] done: {imported} warnings, {skipped} skipped")
+
+
+# ───────────────────────────── phase: birthdays ────────────────────────────
+
+_BIRTHDAY_NO_YEAR = 1904   # a leap year, so 29 February is valid; the age stays hidden
+
+
+def migrate_birthdays(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int]) -> None:
+    """IPS birthdays (core_members.bday_day/month/year) -> datlechin/flarum-birthdays'
+    users.birthday. Who sees them follows IPS's profile_birthday_type: 'public' shows the
+    birthday (and the age, when IPS has the year) and gives Guests user.viewBirthday, since IPS
+    showed it to everyone; 'private' (only the member and admins) and 'none' keep both hidden,
+    though the member still sees and edits theirs. A birthday without a year is stored with year
+    1904 and its age hidden. It's members' personal data, so it's only imported when asked for."""
+    phase = "birthdays"
+    if not dst.column_exists("users", "birthday"):
+        warn("Skipping birthdays: datlechin/flarum-birthdays' users.birthday column is not present on the target.")
+        return
+    if state.phase_is_done(phase):
+        return
+    visibility = (ips_setting(src, "profile_birthday_type") or "public").strip()
+    show_col = "show_birthday" if dst.column_exists("users", "show_birthday") else (
+        "showDobDate" if dst.column_exists("users", "showDobDate") else None)
+    age_col = "show_age" if dst.column_exists("users", "show_age") else (
+        "showDobYear" if dst.column_exists("users", "showDobYear") else None)
+    imported = skipped = 0
+    for r in src.fetchall("SELECT member_id, bday_day, bday_month, bday_year FROM core_members "
+                          "WHERE bday_month > 0 AND bday_day > 0 ORDER BY member_id"):
+        user_id = user_map.get(int(r["member_id"]))
+        year = intval_default(r["bday_year"], 0)
+        try:
+            birthday = datetime(year or _BIRTHDAY_NO_YEAR, int(r["bday_month"]), int(r["bday_day"])).date()
+        except ValueError:
+            birthday = None
+        if not user_id or not birthday:
+            skipped += 1
+            continue
+        row: dict[str, Any] = {"birthday": birthday}
+        if show_col:
+            row[show_col] = 1 if visibility == "public" else 0
+        if age_col:
+            row[age_col] = 1 if visibility == "public" and year else 0
+        dst.update("users", row, "id=%s", (user_id,))
+        imported += 1
+        if imported % 500 == 0:
+            checkpoint(dst, state)
+    if visibility == "public" and imported:
+        grant = {"group_id": 2, "permission": "user.viewBirthday"}
+        if dst.column_exists("group_permission", "created_at"):
+            grant["created_at"] = utc_now()
+        dst.insert_ignore("group_permission", grant)
+    checkpoint(dst, state)
+    state.mark_phase_done(phase)
+    log(f"[{phase}] done: {imported} birthdays ({visibility} in IPS), {skipped} skipped")
 
 
 # ───────────────────────────── phase: reports ──────────────────────────────
@@ -9656,7 +9929,7 @@ def test_counts(src: MySQLConn, include_hidden: bool = False) -> dict[str, int]:
 RECOMMENDED_IMPORTS = (
     "private-messages", "hidden-content", "reactions", "polls", "topic-tags", "view-counts",
     "custom-emoji", "nicknames", "signatures", "profile-fields", "cover-photos", "ignored-users",
-    "read-state", "subscriptions", "notifications", "reports",
+    "read-state", "subscriptions", "notifications", "reports", "best-answers", "warnings",
 )
 
 
@@ -9740,7 +10013,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "avatars and forum rules are always imported; the rest is chosen here. An option that\n"
         "needs a Flarum extension skips, with a warning, if the extension isn't installed.")
     imp.add_argument("--with-recommended", action="store_true",
-                     help="Everything below except the last three, which must be asked for by name; "
+                     help="Everything below except the last four, which must be asked for by name; "
                           "signatures as --with-signatures=stored")
     imp.add_argument("--without", default="", metavar="NAME,...",
                      help="With --with-recommended: leave these out, named as below without --with-, "
@@ -9785,7 +10058,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     imp.add_argument("--with-read-state", action="store_true",
                      help="Which topics each member has read")
     imp.add_argument("--with-subscriptions", action="store_true",
-                     help="Followed topics, as Flarum follows (flarum/subscriptions, enabled by default)")
+                     help="Followed topics (flarum/subscriptions, enabled by default), forums (needs "
+                          "fof/follow-tags) and members (needs ianm/follow-users)")
+    imp.add_argument("--with-best-answers", action="store_true",
+                     help="Best answers and solved topics, and Q&A forums. Needs fof/best-answer")
+    imp.add_argument("--with-warnings", action="store_true",
+                     help="Members' warnings, with their notes. Needs fof/moderator-warnings")
     imp.add_argument("--with-notifications", action="store_true",
                      help="Members' notifications (IP.Board keeps 90 days' worth) of quotes, mentions "
                           "and reactions; reactions need --with-reactions. See --notification-types")
@@ -9797,6 +10075,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                           "gets a hidden group holding their moderator abilities, as Flarum gives "
                           "permissions only to groups. Without it they lose those abilities. "
                           "--with-recommended leaves it out")
+    imp.add_argument("--with-birthdays", action="store_true",
+                     help="Members' birthdays, shown as IP.Board showed them. It's personal data, so "
+                          "--with-recommended leaves it out. Needs datlechin/flarum-birthdays")
     imp.add_argument("--with-post-ip", action="store_true",
                      help="Each post's IP address, which staff with the 'view IP addresses' permission "
                           "see. It's personal data, so --with-recommended leaves it out")
@@ -10033,6 +10314,12 @@ def main(argv: Optional[list[str]] = None) -> None:
                                           args.default_tag_colour, args.topic_tag_min_count)
         if args.with_subscriptions:
             with_retries(migrate_subscriptions, src, dst, state, user_map, topic_map)
+            with_retries(migrate_forum_follows, src, dst, state, user_map, tag_map)
+            with_retries(migrate_member_follows, src, dst, state, user_map)
+        if args.with_best_answers:
+            with_retries(migrate_best_answers, src, dst, state, post_map, topic_map, tag_map)
+        if args.with_birthdays:
+            with_retries(migrate_birthdays, src, dst, state, user_map)
         with_retries(migrate_avatars, src, state, user_map, args,
                      uploads_root_real if args.public_path else None, run_tag, dst)
         if args.with_cover_photos:
@@ -10059,6 +10346,8 @@ def main(argv: Optional[list[str]] = None) -> None:
                          uploads_root_real if args.public_path else None, run_tag, args.content_mode)
         if args.with_reports:
             with_retries(migrate_reports, src, dst, state, user_map, post_map, topic_map)
+        if args.with_warnings:
+            with_retries(migrate_warnings, src, dst, state, user_map, post_map, args.content_mode)
         if args.with_notifications:
             with_retries(migrate_notifications, src, dst, state, user_map, post_map,
                          args.notification_types.split(","))
