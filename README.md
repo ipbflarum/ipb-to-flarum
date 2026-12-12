@@ -131,9 +131,9 @@ Moderators who could see or give warnings in IP.Board can do the same in Flarum.
   than through a group, a hidden group of their own holding their moderator abilities, because
   Flarum gives permissions only to groups. Without it they lose those abilities. The run lists
   such members when it starts.
-- `--with-birthdays` copies members' birthdays (needs `datlechin/flarum-birthdays`). They're shown
-  as IP.Board showed them: to everyone if its birthday setting was public, otherwise only to the
-  member. It's members' personal data.
+- `--with-birthdays` copies members' birthdays (needs `datlechin/flarum-birthdays`), hidden: only
+  the member sees theirs. If IP.Board's birthday setting was public, adding `--public-birthdays`
+  shows them to everyone, as IP.Board did. It's members' personal data.
 - `--with-post-ip` copies each post's IP address, which staff with the "view IP addresses"
   permission can see. It's members' personal data.
 - `--with-mail-settings` copies IP.Board's SMTP settings and switches Flarum to sending real

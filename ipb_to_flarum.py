@@ -6341,12 +6341,14 @@ def migrate_warnings(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map
 _BIRTHDAY_NO_YEAR = 1904   # a leap year, so 29 February is valid; the age stays hidden
 
 
-def migrate_birthdays(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int]) -> None:
+def migrate_birthdays(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int],
+                      public: bool = False) -> None:
     """IPS birthdays (core_members.bday_day/month/year) -> datlechin/flarum-birthdays'
-    users.birthday. Who sees them follows IPS's profile_birthday_type: 'public' shows the
-    birthday (and the age, when IPS has the year) and gives Guests user.viewBirthday, since IPS
-    showed it to everyone; 'private' (only the member and admins) and 'none' keep both hidden,
-    though the member still sees and edits theirs. A birthday without a year is stored with year
+    users.birthday, hidden: only the member (and those who may edit them) sees one. They're
+    made public only when IPS's profile_birthday_type was 'public' *and* --public-birthdays asks
+    for it (`public`): then the birthday (and the age, when IPS has the year) is shown, and Guests
+    get user.viewBirthday, since IPS showed it to everyone. 'private' (only the member and
+    admins) and 'none' keep them hidden either way. A birthday without a year is stored with year
     1904 and its age hidden. It's members' personal data, so it's only imported when asked for."""
     phase = "birthdays"
     if not dst.column_exists("users", "birthday"):
@@ -6355,6 +6357,11 @@ def migrate_birthdays(src: MySQLConn, dst: MySQLConn, state: StateStore, user_ma
     if state.phase_is_done(phase):
         return
     visibility = (ips_setting(src, "profile_birthday_type") or "public").strip()
+    shown = visibility == "public" and public
+    if visibility == "public" and not public:
+        state.diagnostic(phase, "info", "ips_birthdays_public_kept_hidden",
+                          "IP.Board showed birthdays to everyone; they're imported hidden. "
+                          "--public-birthdays shows them as IP.Board did.")
     show_col = "show_birthday" if dst.column_exists("users", "show_birthday") else (
         "showDobDate" if dst.column_exists("users", "showDobDate") else None)
     age_col = "show_age" if dst.column_exists("users", "show_age") else (
@@ -6373,21 +6380,21 @@ def migrate_birthdays(src: MySQLConn, dst: MySQLConn, state: StateStore, user_ma
             continue
         row: dict[str, Any] = {"birthday": birthday}
         if show_col:
-            row[show_col] = 1 if visibility == "public" else 0
+            row[show_col] = 1 if shown else 0
         if age_col:
-            row[age_col] = 1 if visibility == "public" and year else 0
+            row[age_col] = 1 if shown and year else 0
         dst.update("users", row, "id=%s", (user_id,))
         imported += 1
         if imported % 500 == 0:
             checkpoint(dst, state)
-    if visibility == "public" and imported:
+    if shown and imported:
         grant = {"group_id": 2, "permission": "user.viewBirthday"}
         if dst.column_exists("group_permission", "created_at"):
             grant["created_at"] = utc_now()
         dst.insert_ignore("group_permission", grant)
     checkpoint(dst, state)
     state.mark_phase_done(phase)
-    log(f"[{phase}] done: {imported} birthdays ({visibility} in IPS), {skipped} skipped")
+    log(f"[{phase}] done: {imported} birthdays ({visibility} in IPS, {'shown' if shown else 'hidden'}), {skipped} skipped")
 
 
 # ───────────────────────────── phase: reports ──────────────────────────────
@@ -10076,8 +10083,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                           "permissions only to groups. Without it they lose those abilities. "
                           "--with-recommended leaves it out")
     imp.add_argument("--with-birthdays", action="store_true",
-                     help="Members' birthdays, shown as IP.Board showed them. It's personal data, so "
-                          "--with-recommended leaves it out. Needs datlechin/flarum-birthdays")
+                     help="Members' birthdays, hidden: only the member sees theirs. It's personal "
+                          "data, so --with-recommended leaves it out. Needs datlechin/flarum-birthdays")
     imp.add_argument("--with-post-ip", action="store_true",
                      help="Each post's IP address, which staff with the 'view IP addresses' permission "
                           "see. It's personal data, so --with-recommended leaves it out")
@@ -10116,6 +10123,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     conv.add_argument("--prefer-standard-emojis", action="store_true",
                       help="With --with-custom-emoji: skip a custom emoticon whose shortcode (such as "
                            "':)') has a standard emoji, and use the standard one")
+    conv.add_argument("--public-birthdays", action="store_true",
+                      help="With --with-birthdays: show them to everyone, as IP.Board did, when its "
+                           "birthday setting was public. Without IP.Board's public setting it does "
+                           "nothing")
     conv.add_argument("--keep-custom-emoji", default=None, metavar="SHORTCODES",
                       help="With --prefer-standard-emojis: shortcodes to import as custom emoji "
                            "anyway, comma-separated, e.g. ':),:lol:'")
@@ -10319,7 +10330,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         if args.with_best_answers:
             with_retries(migrate_best_answers, src, dst, state, post_map, topic_map, tag_map)
         if args.with_birthdays:
-            with_retries(migrate_birthdays, src, dst, state, user_map)
+            with_retries(migrate_birthdays, src, dst, state, user_map, args.public_birthdays)
         with_retries(migrate_avatars, src, state, user_map, args,
                      uploads_root_real if args.public_path else None, run_tag, dst)
         if args.with_cover_photos:
