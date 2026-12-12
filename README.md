@@ -249,6 +249,13 @@ Look over the permissions in Flarum after the migration. Members who are moderat
 own right lose those abilities unless you add `--with-member-moderators` (see
 [What gets migrated](#what-gets-migrated)).
 
+**A Flarum 2.0.2 install issue (not caused by the migration).** Flarum 2.0.2 includes a
+fallback for browsers without XSLT, but `php flarum install` doesn't publish it. In a browser
+with XSLT turned off (some privacy-hardened Firefox builds), the forum fails to load properly,
+with `XSLTProcessor is not defined` in the browser console.
+Run `php flarum assets:publish` once after installing Flarum to fix it. The installer in the
+Flarum 2.1 betas already publishes the fallback itself.
+
 ## Plug-ins
 
 `--plugin FILE` (repeatable) loads a Python file that adds migration steps for a site's own Flarum
