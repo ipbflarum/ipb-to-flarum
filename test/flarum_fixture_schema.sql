@@ -382,3 +382,19 @@ CREATE TABLE ignored_user (
   CONSTRAINT ignored_user_user_id_foreign FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
   CONSTRAINT ignored_user_ignored_user_id_foreign FOREIGN KEY (ignored_user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- flarum/flags (bundled with Flarum): 2015_09_02_000000_create_flags_table, with time renamed to
+-- created_at, reason_detail changed to TEXT, the foreign keys and the created_at index of its
+-- later migrations.
+CREATE TABLE flags (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  post_id INT UNSIGNED NOT NULL,
+  type VARCHAR(255) NOT NULL,
+  user_id INT UNSIGNED NULL,
+  reason VARCHAR(255) NULL,
+  reason_detail TEXT NULL,
+  created_at DATETIME NOT NULL,
+  KEY flags_created_at_index (created_at),
+  CONSTRAINT flags_post_id_foreign FOREIGN KEY (post_id) REFERENCES posts (id) ON DELETE CASCADE,
+  CONSTRAINT flags_user_id_foreign FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -107,11 +107,17 @@ An import whose extension isn't installed is skipped, with a warning.
 | `--with-read-state` | Which topics each member has read | |
 | `--with-subscriptions` | Followed topics | `flarum/subscriptions` (enabled by default) |
 | `--with-notifications` | Recent notifications of quotes, mentions and reactions | reactions need `--with-reactions` |
+| `--with-reports` | Open reports, as flags on the reported posts (see below) | `flarum/flags` (it ships with Flarum) |
 
 `--with-recommended` brings signatures in as `--with-signatures=stored`: imported, with
 `fof/signature` left switched off. Switching it on shows every signature, including ones
 IP.Board wasn't showing, so that takes `--with-signatures` by name, or an admin enabling it
 later.
+
+Only reports still new or under review come across; closed and rejected ones are done with.
+Flarum flags only posts, so an open report on a private message, a member or anything outside
+the forums is listed in the end-of-run report instead. Moderators who could see IP.Board's
+reports can see the flags, with or without `--with-reports`.
 
 `--with-recommended` leaves out three options that you have to ask for by name:
 
@@ -129,9 +135,9 @@ are read from IP.Board's archive table. The exception is an archive IP.Board kee
 script can't reach; the run warns, and those topics need unarchiving in IP.Board first.
 
 **Not migrated:** IP.Board's other applications (calendar, gallery, blogs, downloads and so
-on); member titles, warnings, points, achievements and ranks; birthdays and time zones; reports;
-audit logs; edit reasons. Nothing redirects old IP.Board addresses, such as bookmarks and search
-results, to the migrated pages.
+on); member titles, warnings, points, achievements and ranks; birthdays and time zones;
+closed reports; audit logs; edit reasons. Nothing redirects old IP.Board addresses, such as
+bookmarks and search results, to the migrated pages.
 
 `python3 ipb_to_flarum.py --help` lists every option. Besides the imports above, these are
 worth deciding before a real run:

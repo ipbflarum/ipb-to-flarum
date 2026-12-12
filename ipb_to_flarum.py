@@ -4505,6 +4505,10 @@ def add_moderator_grants(src: MySQLConn, state: StateStore, phase: str, group_ma
             for tag_id in all_tag_ids:
                 for target_ability in _MODERATOR_ABILITY_MAP.values():
                     grants.setdefault(target_group_id, set()).add(f"tag{tag_id}.{target_ability}")
+            # IPS's report centre is one site-wide moderator permission (can_view_reports); Flarum's
+            # discussion.viewFlags is global too. Only ever added, never removed: Flarum gives it
+            # to its own Moderator group by default.
+            grants.setdefault(target_group_id, set()).add("discussion.viewFlags")
             abilities = sorted(set(_MODERATOR_ABILITY_MAP.values()))
             state.diagnostic(phase, "info", "ips_moderator_wildcard_expanded",
                               f"{who} is a sitewide moderator (perms='*'); granted it "
@@ -4535,6 +4539,8 @@ def add_moderator_grants(src: MySQLConn, state: StateStore, phase: str, group_ma
                     pass
         if all_forums:
             forum_ids = set(tag_map)
+        if perms.get("can_view_reports"):
+            grants.setdefault(target_group_id, set()).add("discussion.viewFlags")
         for source_ability, target_ability in _MODERATOR_ABILITY_MAP.items():
             content_key = re.sub(r"_(?:topic|post)$", "_content", source_ability)
             if perms.get(content_key):
@@ -6088,6 +6094,97 @@ def migrate_subscriptions(src: MySQLConn, dst: MySQLConn, state: StateStore,
     checkpoint(dst, state)
     state.mark_phase_done(phase)
     log(f"[{phase}] done: {imported} follows, {skipped} skipped")
+
+
+# ───────────────────────────── phase: reports ──────────────────────────────
+
+_IPS_REPORT_OPEN_STATES = ("1", "2")   # Reports\Report: STATUS_NEW, STATUS_OPEN (3 closed, 4 rejected)
+
+
+def migrate_reports(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: dict[int, int],
+                    post_map: dict[int, int], topic_map: dict[int, int]) -> None:
+    """Open IPS reports (core_rc_index status new or under review) -> flarum/flags, one flag per
+    member's report (core_rc_reports), on the reported post; a reported topic is flagged on its
+    first post. Closed and rejected reports are left out: they're done with. Flarum's flag has a
+    fixed set of reasons, so the member's message, with IPS's report type if it had one, goes in
+    the free-text detail; a guest's report keeps the guest's name there and has no user.
+
+    Flarum flags only posts, and shows a flag only to someone who can see its post, so reports on
+    private messages, members or other IPS apps are listed in the diagnostics report instead.
+    Who sees the flags follows IPS's can_view_reports moderator permission (add_moderator_grants())."""
+    phase = "reports"
+    if not dst.table_exists("flags"):
+        warn("Skipping reports: target has no `flags` table (enable flarum/flags, which ships with Flarum).")
+        return
+    if not (src.table_exists("core_rc_index") and src.table_exists("core_rc_reports")):
+        return
+    if state.phase_is_done(phase):
+        return
+    type_titles: dict[int, str] = {}
+    if src.table_exists("core_sys_lang_words"):
+        for r in src.fetchall("SELECT word_key, word_default, word_custom FROM core_sys_lang_words "
+                              "WHERE lang_id=1 AND word_app='core' AND word_key LIKE 'automaticmod\\_types\\_%%'"):
+            m = re.fullmatch(r"automaticmod_types_(\d+)", r["word_key"])
+            title = strip_tags(r["word_custom"] if r["word_custom"] not in (None, "") else r["word_default"] or "").strip()
+            if m and title:
+                type_titles[int(m.group(1))] = title
+    has_type = src.column_exists("core_rc_reports", "report_type")
+    has_guest = src.column_exists("core_rc_reports", "guest_name")
+    rows = src.fetchall(
+        "SELECT r.id, r.report, r.report_by, r.date_reported, i.class, i.content_id"
+        + (", r.report_type" if has_type else "") + (", r.guest_name" if has_guest else "")
+        + f" FROM core_rc_reports r JOIN core_rc_index i ON i.id = r.rid"
+          f" WHERE i.status IN ({','.join(repr(x) for x in _IPS_REPORT_OPEN_STATES)}) ORDER BY r.id")
+    first_posts: dict[int, Optional[int]] = {}
+    imported = skipped = 0
+    for r in rows:
+        report_id = int(r["id"])
+        if state.get_map("report", report_id) is not None:
+            continue
+        content_id = intval_default(r["content_id"], 0)
+        post_id: Optional[int] = None
+        if r["class"] == _IPS_FORUM_POST_CLASS:
+            post_id = post_map.get(content_id)
+        elif r["class"] == "IPS\\forums\\Topic":
+            # The topic's opening post, from IPS (discussions.first_post_id is only filled in by
+            # finalize_counts(), after this phase).
+            if content_id not in first_posts:
+                row = src.fetchone("SELECT topic_firstpost FROM forums_topics WHERE tid=%s", (content_id,))
+                first_posts[content_id] = intval_default(row["topic_firstpost"], 0) if row else None
+            post_id = post_map.get(first_posts[content_id] or 0) if topic_map.get(content_id) else None
+        else:
+            state.diagnostic(phase, "warning", "ips_report_no_flarum_target",
+                              f"Open IPS report on {r['class']} {content_id}: Flarum flags only forum "
+                              f"posts, so it wasn't carried over. Deal with it in IPS, or note it.",
+                              "report", report_id)
+            skipped += 1
+            continue
+        if not post_id:
+            state.diagnostic(phase, "info", "ips_report_content_unmapped",
+                              "Open IPS report on content that wasn't migrated (hidden or deleted).",
+                              "report", report_id)
+            skipped += 1
+            continue
+        detail = " ".join(html_unescape(strip_tags(re.sub(r"<br\s*/?>|</p>", " ", r["report"] or ""))).split())
+        type_title = type_titles.get(intval_default(r.get("report_type"), 0)) if has_type else None
+        if type_title:
+            detail = f"{type_title}: {detail}" if detail else type_title
+        reporter = user_map.get(intval_default(r["report_by"], 0))
+        guest = (r.get("guest_name") or "").strip() if has_guest else ""
+        if not reporter and guest:
+            detail = f"Reported by guest {guest}: {detail}" if detail else f"Reported by guest {guest}"
+        flag_id = dst.insert("flags", {
+            "post_id": post_id, "type": "user", "user_id": reporter, "reason": None,
+            "reason_detail": detail or None,
+            "created_at": to_datetime(r["date_reported"]) if intval_default(r["date_reported"], 0) > 0 else utc_now(),
+        })
+        state.put_map("report", report_id, flag_id)
+        imported += 1
+        if imported % 200 == 0:
+            checkpoint(dst, state)
+    checkpoint(dst, state)
+    state.mark_phase_done(phase)
+    log(f"[{phase}] done: {imported} open report(s) as flags, {skipped} skipped")
 
 
 # ───────────────────────────── phase: notifications ────────────────────────
@@ -9538,7 +9635,7 @@ def test_counts(src: MySQLConn, include_hidden: bool = False) -> dict[str, int]:
 RECOMMENDED_IMPORTS = (
     "private-messages", "hidden-content", "reactions", "polls", "topic-tags", "view-counts",
     "custom-emoji", "nicknames", "signatures", "profile-fields", "cover-photos", "ignored-users",
-    "read-state", "subscriptions", "notifications",
+    "read-state", "subscriptions", "notifications", "reports",
 )
 
 
@@ -9671,6 +9768,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     imp.add_argument("--with-notifications", action="store_true",
                      help="Members' notifications (IP.Board keeps 90 days' worth) of quotes, mentions "
                           "and reactions; reactions need --with-reactions. See --notification-types")
+    imp.add_argument("--with-reports", action="store_true",
+                     help="Open reports (new or under review), as flags on the reported posts. Needs "
+                          "flarum/flags (it ships with Flarum)")
     imp.add_argument("--with-member-moderators", action="store_true",
                      help="Members who are moderators in their own right, not through a group: each "
                           "gets a hidden group holding their moderator abilities, as Flarum gives "
@@ -9935,6 +10035,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         if args.with_private_messages:
             with_retries(migrate_private_messages, src, dst, state, args, user_map, post_map,
                          uploads_root_real if args.public_path else None, run_tag, args.content_mode)
+        if args.with_reports:
+            with_retries(migrate_reports, src, dst, state, user_map, post_map, topic_map)
         if args.with_notifications:
             with_retries(migrate_notifications, src, dst, state, user_map, post_map,
                          args.notification_types.split(","))
