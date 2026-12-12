@@ -150,7 +150,6 @@ worth deciding before a real run:
   category that holds a single forum of the same name into one tag.
 - `--topic-tag-min-count 2` imports only the topic tags used more than once. Most free-form
   tags are one-off typos or jokes, and Flarum lists every tag on its tags page.
-- `--content-mode`: see [Editing migrated posts](#editing-migrated-posts).
 - `--min-posts-groups` handles forums IP.Board hides from members with fewer than N posts.
   Flarum has no such rule, so by default the script makes a hidden group per threshold
   ("15+ posts") and gives those forums to it. `--test` prints the plan.
@@ -163,8 +162,9 @@ Read these before relying on the script for a production migration.
 its formatter (s9e/TextFormatter), which only runs inside Flarum. This script builds that XML
 itself, from IP.Board's HTML. It's checked against the real s9e/TextFormatter set up the way
 Flarum sets it up (see `test/s9e_check/`), but it's still a reimplementation. Read a few
-migrated posts. If formatting comes out wrong for your Flarum version, `--content-mode plain`
-stores the text alone.
+migrated posts. If formatting comes out wrong for your Flarum version, `--content-mode rich`
+stores it without the extra Markdown described below, and `--content-mode plain` stores the text
+alone.
 
 **Formatting Flarum has no place for.** Bold, italic, underline, strikethrough, sub- and
 superscript, text colour, font size, centring, links, images, lists, quotes, spoilers, code
@@ -172,11 +172,10 @@ blocks (with their language) and line breaks are all kept. **Font family and lef
 justified alignment are not.** Flarum's bundled BBCode extension has no tag for them, so the
 text is kept without them.
 
-<a id="editing-migrated-posts"></a>**Editing migrated posts.** The default
-`--content-mode rich` displays correctly, but a migrated post opened in Flarum's editor may lose
-formatting when it's saved. `--content-mode rich-editable` also records the Markdown each piece
-of formatting would be typed as, so it survives an edit. Even then, four things change when a
-post is edited and saved:
+<a id="editing-migrated-posts"></a>**Editing migrated posts.** By default
+(`--content-mode rich-editable`) each post also records the Markdown its formatting would be
+typed as, so the formatting survives when the post is edited in Flarum. Even so, four things
+change when a post is edited and saved:
 
 - a font size above 36px becomes 36px (Flarum's limit);
 - sub- or superscript wrapped around other formatting loses the sub- or superscript;

@@ -9785,10 +9785,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                           "email from it. --with-recommended leaves it out")
 
     conv = p.add_argument_group("how things are converted")
-    conv.add_argument("--content-mode", choices=["rich", "rich-editable", "plain"], default="rich",
-                      help="'rich' converts formatting to Flarum's stored format. 'rich-editable' also "
-                           "records the Markdown each piece of formatting would be typed as, so a post "
-                           "keeps it when edited in Flarum. 'plain' stores the text alone")
+    conv.add_argument("--content-mode", choices=["rich-editable", "rich", "plain"], default="rich-editable",
+                      help="'rich-editable' converts formatting to Flarum's stored format and records the "
+                           "Markdown each piece would be typed as, so a post keeps its formatting when "
+                           "edited in Flarum. 'rich' leaves that out: it displays the same, but editing a "
+                           "post can lose its formatting; a fallback. 'plain' stores the text alone")
     conv.add_argument("--https-images", action="store_true",
                       help="Store images' http:// addresses as https://. Browsers on an https forum "
                            "load them over https anyway, so this mostly tidies the stored posts. "
