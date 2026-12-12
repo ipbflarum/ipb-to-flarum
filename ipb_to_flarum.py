@@ -993,6 +993,9 @@ def rewrite_media_embeds(html: str) -> str:
         else:
             media = media_embed_tag(url)
             marker = f' embed-provider="{media[0].lower()}"' if media else ""
+        if marker and _MEDIA_EMBED_AVAILABLE:
+            # MediaEmbed re-embeds only a bare URL: `[title](url)` saves back as a plain link.
+            label = url
         return (f'<a href="{html_escape(url, quote=True)}"{marker}>'
                 f"{html_escape(label, quote=False)}</a>")
 
@@ -1125,6 +1128,11 @@ _MIGRATED_EMOJI_SHORTCODES: dict[str, str] = {}
 # the extension is there and pick the better of the two representations, which
 # a forum authoring content live cannot.
 _PIPE_TABLES_AVAILABLE = False
+# Set with it: fof/formatting's MediaEmbed is on, so an embed recovered from an IPS iframe is stored
+# the way Flarum stores a link a member pastes on its own (the bare URL as the link's text), which an
+# edit-and-save turns back into the same player. Off, the link keeps the embed's title, the better
+# fallback when there's no player (rewrite_media_embeds()).
+_MEDIA_EMBED_AVAILABLE = False
 
 # Commands the operator must run *in Flarum* once the import finishes, because
 # this script writes to the database and filesystem directly and so can never
@@ -6418,12 +6426,12 @@ def configure_formatting_plugins(dst: MySQLConn) -> None:
       row run together, no separators) is worse than the <CODE> block this
       script falls back to otherwise.
     """
-    global _PIPE_TABLES_AVAILABLE
+    global _PIPE_TABLES_AVAILABLE, _MEDIA_EMBED_AVAILABLE
     if not dst.table_exists("settings") or not flarum_extension_enabled(dst, "fof-formatting"):
         return
     dst_set_setting(dst, "fof-formatting.plugin.mediaembed", "1")
     dst_set_setting(dst, "fof-formatting.plugin.pipetables", "1")
-    _PIPE_TABLES_AVAILABLE = True
+    _PIPE_TABLES_AVAILABLE = _MEDIA_EMBED_AVAILABLE = True
     require_followup(
         "php flarum cache:clear",
         "fof/formatting's MediaEmbed and PipeTables plugins were switched on so migrated "

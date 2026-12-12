@@ -192,8 +192,9 @@ sit inside them.
 **Embedded media.** IP.Board stores embeds as an `<iframe>`, which is removed for safety, but
 the address inside it is kept. Embeds from YouTube, Vimeo, SoundCloud, Spotify, Mixcloud,
 Instagram, Facebook, Twitter/X, Reddit, Flickr, Twitch, Kickstarter and Imgur become embedded
-players where `fof/formatting` is installed, and links otherwise. Any other embed becomes a
-link. Editing a migrated post in Flarum turns its players into links.
+players where `fof/formatting` is installed, stored as Flarum stores a link a member pastes on
+its own, so they stay players when a post is edited. Without `fof/formatting` they're links with
+the video's title. Any other embed becomes a link.
 
 **Hidden content.** By default, topics and posts a moderator hid aren't imported. Because a
 Flarum discussion must have a first post, a topic whose *first* post is hidden is then left out
