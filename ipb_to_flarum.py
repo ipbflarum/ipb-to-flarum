@@ -5548,11 +5548,49 @@ def post_states_sql(include_hidden: bool) -> str:
     return _sql_int_list(_HIDDEN_POST_STATES if include_hidden else _VISIBLE_POST_STATES)
 
 
+# Archived topics. IPS's archive task (forums/tasks/archive.php) moves a topic's posts from
+# forums_posts into forums_archive_posts, same id (archive_id = pid) and the same columns under
+# other names, then marks the topic topic_archive_status 1. While it works (2), and while the
+# unarchive task restores a topic (4), some posts are in both tables. Everything else that refers
+# to a post (attachments, reactions, quotes, anonymity) keeps the pid, so reading archived posts
+# as if they were in forums_posts is all it takes: _POSTS_SOURCE is that table, or, when the local
+# archive has rows, forums_posts plus the archived posts it doesn't already hold. An archive on a
+# separate database server (archive_remote_sql_host) can't be read; preflight warns.
+_ARCHIVE_COLUMNS = {   # forums_posts column -> forums_archive_posts column (the task's own mapping)
+    "pid": "archive_id", "topic_id": "archive_topic_id", "author_id": "archive_author_id",
+    "author_name": "archive_author_name", "post_date": "archive_content_date",
+    "post": "archive_content", "queued": "archive_queued", "edit_time": "archive_edit_time",
+    "append_edit": "archive_show_edited_by", "edit_name": "archive_edit_name",
+    "ip_address": "archive_ip_address",
+}
+_POSTS_SOURCE = "forums_posts"
+_IPS_ARCHIVED_STATES = (1, 2, 4)   # Topic::isArchived(): ARCHIVE_DONE, ARCHIVE_WORKING, ARCHIVE_RESTORE
+
+
+def configure_posts_source(src: MySQLConn) -> int:
+    """Point _POSTS_SOURCE at forums_posts plus the local archive, if it has posts. Returns how
+    many archived posts that adds."""
+    global _POSTS_SOURCE
+    _POSTS_SOURCE = "forums_posts"
+    if not src.table_exists("forums_archive_posts"):
+        return 0
+    archived = src.count("SELECT COUNT(*) c FROM forums_archive_posts a WHERE NOT EXISTS "
+                         "(SELECT 1 FROM forums_posts x WHERE x.pid = a.archive_id)")
+    if archived:
+        columns = [c for c in _ARCHIVE_COLUMNS
+                   if src.column_exists("forums_posts", c) and src.column_exists("forums_archive_posts", _ARCHIVE_COLUMNS[c])]
+        _POSTS_SOURCE = (f"(SELECT {', '.join(columns)} FROM forums_posts UNION ALL "
+                         f"SELECT {', '.join(f'a.{_ARCHIVE_COLUMNS[c]} AS {c}' for c in columns)} "
+                         f"FROM forums_archive_posts a WHERE NOT EXISTS "
+                         f"(SELECT 1 FROM forums_posts x WHERE x.pid = a.archive_id))")
+    return archived
+
+
 def posts_from_where(include_hidden: bool) -> str:
     return f"""
-FROM forums_posts p
+FROM {_POSTS_SOURCE} p
 JOIN forums_topics t ON t.tid = p.topic_id
-JOIN forums_posts fp ON fp.pid = t.topic_firstpost AND fp.topic_id = t.tid
+JOIN {_POSTS_SOURCE} fp ON fp.pid = t.topic_firstpost AND fp.topic_id = t.tid
 JOIN forums_forums f ON f.id = t.forum_id
 WHERE t.approved IN ({topic_states_sql(include_hidden)})
   AND fp.queued IN ({post_states_sql(include_hidden)})
@@ -5587,9 +5625,9 @@ SELECT DISTINCT a.attach_id, a.attach_file, a.attach_location, a.attach_thumb_lo
        a.attach_security_key, am.id2 AS mapped_post_id
 FROM core_attachments a
 JOIN core_attachments_map am ON am.attachment_id = a.attach_id
-JOIN forums_posts p ON p.pid = am.id2
+JOIN {_POSTS_SOURCE} p ON p.pid = am.id2
 JOIN forums_topics t ON t.tid = p.topic_id
-JOIN forums_posts fp ON fp.pid = t.topic_firstpost AND fp.topic_id = t.tid
+JOIN {_POSTS_SOURCE} fp ON fp.pid = t.topic_firstpost AND fp.topic_id = t.tid
 JOIN forums_forums f ON f.id = t.forum_id
 WHERE am.location_key = 'forums_Forums'
   AND t.approved IN ({topic_states_sql(include_hidden)})
@@ -5648,7 +5686,7 @@ def topics_query(include_hidden: bool) -> str:
     return f"""
 SELECT t.*, fp.topic_id AS fp_topic_id, fp.queued AS fp_queued
 FROM forums_topics t
-LEFT JOIN forums_posts fp ON fp.pid = t.topic_firstpost
+LEFT JOIN {_POSTS_SOURCE} fp ON fp.pid = t.topic_firstpost
 WHERE t.approved IN ({topic_states_sql(include_hidden)})
 ORDER BY t.tid
 """
@@ -5721,9 +5759,13 @@ def migrate_topics(src: MySQLConn, dst: MySQLConn, state: StateStore, user_map: 
                 # the future. `hidden_user_id` stays NULL (nullable since
                 # Flarum's original schema) rather than inventing an actor.
                 hidden_at = created_at if (has_hidden_at and intval_default(t.get("approved"), 1) == -1) else None
+                # Locked when IPS closed it, or archived it: Topic::canComment() refuses replies to an
+                # archived topic (isArchived(): archived, being archived, or being restored).
+                locked = (t.get("state") or "open") == "closed" \
+                    or intval_default(t.get("topic_archive_status"), 0) in _IPS_ARCHIVED_STATES
                 did = dst_discussion(
                     dst, t.get("title") or "Untitled", author_target, created_at,
-                    sticky=bool(intval_default(t.get("pinned"), 0)), locked=(t.get("state") or "open") == "closed",
+                    sticky=bool(intval_default(t.get("pinned"), 0)), locked=locked,
                     hidden_at=hidden_at,
                 )
                 if hidden_at is not None:
@@ -9071,7 +9113,7 @@ def selected_topics_count_query(include_hidden: bool) -> str:
     return f"""
 SELECT COUNT(*) c
 FROM forums_topics t
-JOIN forums_posts fp ON fp.pid = t.topic_firstpost AND fp.topic_id = t.tid
+JOIN {_POSTS_SOURCE} fp ON fp.pid = t.topic_firstpost AND fp.topic_id = t.tid
 JOIN forums_forums f ON f.id = t.forum_id
 WHERE t.approved IN ({topic_states_sql(include_hidden)})
   AND fp.queued IN ({post_states_sql(include_hidden)})
@@ -9170,10 +9212,14 @@ def warn_unhandled_source_states(src: MySQLConn, with_member_moderators: bool = 
     archived = count("SELECT COUNT(*) c FROM forums_topics WHERE topic_archive_status IN (1,2,4)",
                      "forums_topics", "topic_archive_status")
     if archived:
-        warn(f"{archived} IPS topic(s) are archived: IPS's archive task moved their posts out of "
-             f"forums_posts (into forums_archive_posts, possibly on another database server), and "
-             f"this script doesn't read them, so those topics will be missing. Unarchive them in "
-             f"IPS (ACP > Community > Forums > Archiving) and take a new backup first.")
+        if (ips_setting(src, "archive_remote_sql_host") or "").strip():
+            warn(f"{archived} IPS topic(s) are archived, and IPS keeps its archive on a separate "
+                 f"database server (archive_remote_sql_host), which this script can't read: those "
+                 f"topics' archived posts will be missing. Unarchive them in IPS (ACP > Community > "
+                 f"Forums > Archiving) and take a new backup first.")
+        else:
+            log(f"{archived} IPS topic(s) are archived; their posts are read from "
+                f"forums_archive_posts.")
     future = count("SELECT COUNT(*) c FROM forums_topics WHERE is_future_entry=1",
                    "forums_topics", "is_future_entry")
     if future:
@@ -9762,6 +9808,9 @@ def main(argv: Optional[list[str]] = None) -> None:
                      autocommit=False)
 
     run_preflight(src, dst, args.with_member_moderators)
+    archived_posts = configure_posts_source(src)
+    if archived_posts:
+        log(f"Reading {archived_posts} archived post(s) from forums_archive_posts as well as forums_posts.")
     check_target_time_zone(dst, args.allow_non_utc_target)
     counts = test_counts(src, args.with_hidden_content)
     log("Preflight OK. Source counts: " + json.dumps(counts))

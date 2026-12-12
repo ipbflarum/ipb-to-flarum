@@ -124,10 +124,14 @@ later.
 - `--with-mail-settings` copies IP.Board's SMTP settings and switches Flarum to sending real
   email. Use it for the final migration only. On a test copy, members would get email from it.
 
+**Archived topics** are migrated, and locked, as IP.Board allows no replies to them: their posts
+are read from IP.Board's archive table. The exception is an archive IP.Board keeps on a separate database server, which the
+script can't reach; the run warns, and those topics need unarchiving in IP.Board first.
+
 **Not migrated:** IP.Board's other applications (calendar, gallery, blogs, downloads and so
 on); member titles, warnings, points, achievements and ranks; birthdays and time zones; reports;
-audit logs; edit reasons; archived topics (the run says how many there are). Nothing redirects
-old IP.Board addresses, such as bookmarks and search results, to the migrated pages.
+audit logs; edit reasons. Nothing redirects old IP.Board addresses, such as bookmarks and search
+results, to the migrated pages.
 
 `python3 ipb_to_flarum.py --help` lists every option. Besides the imports above, these are
 worth deciding before a real run:
