@@ -1973,7 +1973,7 @@ _LITERAL_MD_INLINE_RE = re.compile(
 _LITERAL_MD_LINE_START_RE = re.compile(
     r"^([ \t]*)(?:(&gt;)|([-+#])(?=[\s#-]|$)|(\d+)(\.)(?=\s|$))")
 # Tags whose text isn't literal Markdown: markers, code, emoji, IMG's escaped alt, mentions.
-_LITERAL_MD_SKIP_TAGS = {"s", "e", "i", "C", "CODE", "E", "ESC", "IMG", "USERMENTION", "POSTMENTION"}
+_LITERAL_MD_SKIP_TAGS = {"s", "e", "i", "C", "CODE", "E", "ESC", "HR", "IMG", "USERMENTION", "POSTMENTION"}
 _XML_PIECE_RE = re.compile(r"<[^>]*>|[^<]+")
 # A block marker's own text (`> `, `- `, `1. `): what follows it still begins the line.
 _BLOCK_MARKER_TEXT_RE = re.compile(r"(?:&gt;!?|[-+*]|\d+\.|\s)*")
@@ -2147,6 +2147,12 @@ def _render_inline(node: Any, editable: bool = False) -> str:
                 lead, core, trail = re.match(r"^(\s*)(.*?)(\s*)$", inner, re.S).groups()
                 if not core:
                     return inner
+                # Underline and strikethrough draw a line under or through that whitespace, so
+                # moving it out shows. Their BBCode forms hold it (from the parser: `[u] a [/u]` ->
+                # `<U><s>[u]</s> a <e>[/u]</e></U>`, `[del] a [/del]` the same as DEL), so they keep it.
+                if (lead or trail) and tag in ("U", "DEL"):
+                    opener, closer = ("[u]", "[/u]") if tag == "U" else ("[del]", "[/del]")
+                    return f"<{tag}><s>{opener}</s>{inner}<e>{closer}</e></{tag}>"
                 return f"{lead}<{tag}><s>{opener}</s>{core}<e>{closer}</e></{tag}>{trail}"
         return f"<{tag}>{inner}</{tag}>"
     if name == "a":
@@ -2542,7 +2548,12 @@ def _render_block(node: Tag, editable: bool = False) -> str:
         rendered = []
         for index, li in enumerate(node.find_all("li", recursive=False), 1):
             rendered.append(_render_list_item(li, editable, index if ordered else None))
-        items = "\n".join(r for r in rendered if r) if editable else "".join(rendered)
+        kept = [r for r in rendered if r]
+        # A list whose items hold paragraphs is a "loose" list: from the parser, `- one\n\n- two`
+        # -> `<LI><s>- </s><p>one</p></LI>\n\n<LI>...`. Looseness belongs to the whole list, so
+        # one that mixes both kinds keeps the tight separator.
+        loose = editable and bool(kept) and all(re.match(r"<LI><s>[^<]*</s><p>", r) for r in kept)
+        items = ("\n\n" if loose else "\n").join(kept) if editable else "".join(rendered)
         if not items:
             return ""
         return f'<LIST type="decimal">{items}</LIST>' if ordered else f"<LIST>{items}</LIST>"
@@ -2594,7 +2605,9 @@ def _render_block(node: Tag, editable: bool = False) -> str:
             return f"<{tag}><s>{'#' * int(name[1])} </s>{inner}</{tag}>"
         return f"<{tag}>{inner}</{tag}>"
     if name == "hr":
-        return "<HR/>"
+        # From the parser: `---` -> `<HR>---</HR>`, the rule's Markdown kept as its text, which an
+        # edit needs; an empty <HR/> unparses to nothing.
+        return "<HR>---</HR>" if editable else "<HR/>"
     if name == "table":
         if _PIPE_TABLES_AVAILABLE:
             return _render_table(node, editable)
