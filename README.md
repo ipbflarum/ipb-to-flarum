@@ -5,6 +5,17 @@ with `flarum/core` 2.0.1). It's one Python 3 script. It reads IP.Board's MySQL d
 `uploads/` folder, and writes Flarum's database and `public/` folder directly, so Flarum doesn't
 need to be running while it works.
 
+## Getting it
+
+```bash
+git clone https://github.com/ipbflarum/ipb-to-flarum.git
+cd ipb-to-flarum
+```
+
+The migrator is the one file `ipb_to_flarum.py`, so downloading just that works too:
+https://raw.githubusercontent.com/ipbflarum/ipb-to-flarum/main/ipb_to_flarum.py. The clone adds
+this README and the test tools.
+
 ## Before you start
 
 You need:
